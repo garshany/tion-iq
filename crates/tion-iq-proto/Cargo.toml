@@ -1,0 +1,11 @@
+[package]
+name = "tion-iq-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust BLE protocol codec for Tion IQ 200 / 400 air purifiers"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

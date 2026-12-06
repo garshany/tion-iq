@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux D-Bus dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --workspace
+
+  esphome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run C++17 ESPHome protocol tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I esphome/components/tion_iq esphome/tests/test_protocol.cpp -o /tmp/test_tion_iq_proto
+          /tmp/test_tion_iq_proto
+
+      - name: Validate ESPHome YAML config
+        run: |
+          pipx install esphome || pip install esphome
+          mkdir -p /tmp/esphome-ci
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import textwrap
+
+          text = Path("esphome/tion-iq200.yaml").read_text()
+          old_block = textwrap.dedent("""\
+          external_components:
+            - source:
+                type: git
+                url: https://github.com/garshany/tion-iq
+                ref: main
+                path: esphome/components
+              components: [tion_iq]""")
+          ws = os.environ["GITHUB_WORKSPACE"]
+          new_block = textwrap.dedent(f"""\
+          external_components:
+            - source:
+                type: local
+                path: {ws}/esphome/components
+              components: [tion_iq]""")
+          assert old_block in text, "external_components block not found"
+          Path("/tmp/esphome-ci/tion-iq200.yaml").write_text(text.replace(old_block, new_block))
+          PY
+          printf "wifi_ssid: test_ssid\nwifi_password: testpassword123\n" > /tmp/esphome-ci/secrets.yaml
+          esphome config /tmp/esphome-ci/tion-iq200.yaml
+          esphome compile --only-generate /tmp/esphome-ci/tion-iq200.yaml

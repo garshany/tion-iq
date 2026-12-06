@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/tion-iq-proto", "crates/tion-iq"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/garshany/tion-iq"

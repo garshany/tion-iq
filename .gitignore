@@ -1,0 +1,10 @@
+/target/
+/.esphome/
+esphome/.esphome/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
+.env
+secrets.yaml
+esphome/secrets.yaml

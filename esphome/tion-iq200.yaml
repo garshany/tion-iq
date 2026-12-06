@@ -1,0 +1,109 @@
+substitutions:
+  node_name: tion-iq200
+  friendly_name: Tion IQ200
+  # Replace with your purifier's BLE MAC address (find it with `tion-iq scan`)
+  tion_mac_address: "11:22:33:44:55:66"
+
+esphome:
+  name: $node_name
+  friendly_name: $friendly_name
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+# Home Assistant native API (recommended).
+api:
+
+# Or use MQTT instead of `api:`:
+# mqtt:
+#   broker: !secret mqtt_broker
+#   username: !secret mqtt_username
+#   password: !secret mqtt_password
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "$friendly_name Fallback Hotspot"
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/garshany/tion-iq
+      ref: main
+      path: esphome/components
+    components: [tion_iq]
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: $tion_mac_address
+    id: tion_ble_client
+
+tion_iq:
+  id: tion_iq_hub
+  ble_client_id: tion_ble_client
+  model: iq200            # or iq400
+  update_interval: 30s
+  persistent_connection: false
+  batch_timeout: 150ms
+  filter_remind_days: 5
+
+fan:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    name: None
+
+sensor:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    pm25:
+      name: PM2.5
+    filter_days_left:
+      name: Filter days left
+    filter_percent:
+      name: Filter remaining
+    operating_time:
+      name: Operating time
+    # Uncomment for Tion IQ 400:
+    # voc:
+    #   name: VOC
+
+binary_sensor:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    filter_replacement:
+      name: Filter replacement
+
+text_sensor:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    air_quality:
+      name: Air quality
+    firmware_version:
+      name: Firmware
+
+switch:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    child_lock:
+      name: Child lock
+
+select:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    light_sound:
+      name: Light & sound
+
+number:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    off_timer:
+      name: Off timer

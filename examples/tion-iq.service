@@ -1,0 +1,14 @@
+[Unit]
+Description=Tion IQ 200/400 Local BLE HTTP & Home Assistant MQTT Bridge
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tion-iq serve --http-bind 127.0.0.1:8088 --poll-secs 30
+EnvironmentFile=-/etc/default/tion-iq
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
