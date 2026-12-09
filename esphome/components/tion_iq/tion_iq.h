@@ -68,6 +68,7 @@ class TionIqComponent : public PollingComponent, public ble_client::BLEClientNod
   void set_filter_replacement_binary_sensor(binary_sensor::BinarySensor *s) {
     this->filter_replacement_binary_sensor_ = s;
   }
+  void set_biosafety_binary_sensor(binary_sensor::BinarySensor *s) { this->biosafety_binary_sensor_ = s; }
 #endif
 #ifdef USE_TEXT_SENSOR
   void set_air_quality_text_sensor(text_sensor::TextSensor *s) { this->air_quality_text_sensor_ = s; }
@@ -148,6 +149,7 @@ class TionIqComponent : public PollingComponent, public ble_client::BLEClientNod
 #endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *filter_replacement_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *biosafety_binary_sensor_{nullptr};
 #endif
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *air_quality_text_sensor_{nullptr};

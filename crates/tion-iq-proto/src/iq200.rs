@@ -195,9 +195,14 @@ pub struct Iq200State {
     pub light: u8,
     pub light_and_sound: LightAndSoundMode,
     pub locked: bool,
+    pub raw_b0_bit7: bool,
+    pub filter_worn_out: bool,
+    pub ma_connected: bool,
     pub auto_mode: bool,
     pub timer_on: bool,
+    pub biosafety: bool,
     pub work_mode: WorkMode,
+    pub max_fan_speed: u8,
     pub fan_speed: u8,
     pub timer_hours: u8,
     pub pm25_raw: u16,
@@ -209,7 +214,9 @@ pub struct Iq200State {
     pub filter_percent_left: u8,
     pub work_time_secs: u32,
     pub fan_time_secs: u32,
-    pub unknown_b2: u8,
+    pub filter_time_2_secs: Option<u32>,
+    pub resource_counter_raw: Option<u16>,
+    pub errors: Option<u32>,
     pub raw_payload_hex: String,
 }
 
@@ -218,6 +225,12 @@ pub struct Iq200Control {
     pub power: bool,
     pub light_and_sound: LightAndSoundMode,
     pub locked: bool,
+    /// Bit 7 (`0x80`) of TX `p[0]`: copied from `Iq200State::raw_b0_bit7`.
+    pub raw_b0_bit7: bool,
+    /// Bit 2 (`0x04`) of TX `p[1]`: resets filter counter to 180 days.
+    pub filter_reset: bool,
+    /// Bit 3 (`0x08`) of TX `p[1]`: MagicAir connection state, copied from `Iq200State::ma_connected`.
+    pub ma_connected: bool,
     pub auto_mode: bool,
     /// Bit 5 (`0x20`) of TX `p[1]`: tells IQ 200 MCU to apply `timer_hours` (`0` cancels timer).
     pub set_timer: bool,
@@ -231,6 +244,9 @@ impl From<&Iq200State> for Iq200Control {
             power: st.power,
             light_and_sound: st.light_and_sound,
             locked: st.locked,
+            raw_b0_bit7: st.raw_b0_bit7,
+            filter_reset: false,
+            ma_connected: st.ma_connected,
             auto_mode: st.auto_mode,
             set_timer: false,
             fan_speed: st.fan_speed.clamp(1, 6),
@@ -272,16 +288,22 @@ impl Iq200Control {
         }
     }
 
-    pub fn encode_payload(&self) -> Result<[u8; 10], ProtoError> {
+    pub fn encode_payload(&self) -> Result<[u8; 8], ProtoError> {
         self.validate()?;
         let b0 = (u8::from(self.power))
             | (u8::from(self.light_and_sound.sound_bit()) << 1)
             | ((self.light_and_sound.light_bits() & 0x03) << 2)
-            | (u8::from(self.locked) << 4);
-        // Note TX bit offsets differ from RX: auto_mode is bit 4 (0x10), set_timer is bit 5 (0x20).
-        let b1 = (u8::from(self.auto_mode) << 4) | (u8::from(self.set_timer) << 5);
+            | (u8::from(self.locked) << 4)
+            | (u8::from(self.raw_b0_bit7) << 7);
+        // TX p[1]: bit 0 (factory_reset) and bit 1 (error_reset) are always 0;
+        // bit 2 = filter_reset (0x04), bit 3 = ma_connected (0x08),
+        // bit 4 = auto_mode (0x10), bit 5 = set_timer (0x20).
+        let b1 = (u8::from(self.filter_reset) << 2)
+            | (u8::from(self.ma_connected) << 3)
+            | (u8::from(self.auto_mode) << 4)
+            | (u8::from(self.set_timer) << 5);
         let timer = if self.set_timer { self.timer_hours } else { 0 };
-        Ok([b0, b1, self.fan_speed, timer, 0, 0, 0, 0, 0, 0])
+        Ok([b0, b1, self.fan_speed, timer, 0, 0, 0, 0])
     }
 }
 
@@ -333,12 +355,17 @@ pub fn parse_state_response(frame: &DecodedFrame) -> Result<Iq200State, ProtoErr
     let light = (p[0] >> 2) & 0x03;
     let light_and_sound = LightAndSoundMode::from_bits(sound, light);
     let locked = ((p[0] >> 4) & 0x01) == 1;
+    let raw_b0_bit7 = (p[0] & 0x80) != 0;
 
-    // RX bit offsets: auto_mode is bit 2 (0x04), timer_on is bit 3 (0x08).
+    // RX p[1]: bit 0 = filter_worn_out, bit 1 = ma_connected, bit 2 = auto_mode,
+    // bit 3 = timer_on, bit 4 = biosafety.
+    let filter_worn_out = (p[1] & 0x01) != 0;
+    let ma_connected = (p[1] & 0x02) != 0;
     let auto_mode = ((p[1] >> 2) & 0x01) == 1;
     let timer_on = ((p[1] >> 3) & 0x01) == 1;
+    let biosafety = (p[1] & 0x10) != 0;
 
-    let unknown_b2 = p[2];
+    let max_fan_speed = p[2];
     let fan_speed = p[3];
     let timer_hours = p[4];
     let pm25_raw = u16::from_le_bytes([p[5], p[6]]);
@@ -354,6 +381,10 @@ pub fn parse_state_response(frame: &DecodedFrame) -> Result<Iq200State, ProtoErr
     let filter_time_secs = u32::from_le_bytes([p[17], p[18], p[19], p[20]]);
     let filter_days_left = filter_time_secs / 86_400;
     let pct = ((filter_days_left as f32 / FILTER_LIFETIME_DAYS) * 100.0).clamp(0.0, 100.0) as u8;
+    let filter_time_2_secs =
+        (p.len() >= 25).then(|| u32::from_le_bytes([p[21], p[22], p[23], p[24]]));
+    let resource_counter_raw = (p.len() >= 27).then(|| u16::from_le_bytes([p[25], p[26]]));
+    let errors = (p.len() >= 31).then(|| u32::from_le_bytes([p[27], p[28], p[29], p[30]]));
 
     let work_mode = if !auto_mode && fan_speed == 1 && light_and_sound == LightAndSoundMode::Night {
         WorkMode::Night
@@ -369,9 +400,14 @@ pub fn parse_state_response(frame: &DecodedFrame) -> Result<Iq200State, ProtoErr
         light,
         light_and_sound,
         locked,
+        raw_b0_bit7,
+        filter_worn_out,
+        ma_connected,
         auto_mode,
         timer_on,
+        biosafety,
         work_mode,
+        max_fan_speed,
         fan_speed,
         timer_hours,
         pm25_raw,
@@ -383,7 +419,9 @@ pub fn parse_state_response(frame: &DecodedFrame) -> Result<Iq200State, ProtoErr
         filter_percent_left: pct,
         work_time_secs,
         fan_time_secs,
-        unknown_b2,
+        filter_time_2_secs,
+        resource_counter_raw,
+        errors,
         raw_payload_hex: hex_str(p),
     })
 }
@@ -465,6 +503,9 @@ mod tests {
             power: true,
             light_and_sound: LightAndSoundMode::Day,
             locked: true,
+            raw_b0_bit7: true,
+            filter_reset: true,
+            ma_connected: true,
             auto_mode: true,
             set_timer: true,
             fan_speed: 4,
@@ -476,7 +517,7 @@ mod tests {
         assert_eq!(pkts[0].0.len(), 20);
         assert!(!pkts[0].1);
         assert_eq!(pkts[1].0[0], PKT_LAST);
-        assert_eq!(pkts[1].0.len(), 8);
+        assert_eq!(pkts[1].0.len(), 6);
         assert!(!pkts[1].1);
 
         let mut asm = BlePacketAssembler::new();
@@ -484,14 +525,14 @@ mod tests {
         let inner = asm.push(&pkts[1].0).unwrap().unwrap();
         let decoded = decode_ble_frame(&inner).unwrap();
         assert_eq!(decoded.cmd_type, CMD_SET_PARAMS);
-        assert_eq!(decoded.payload.len(), 10);
-        // p[0] = 1 | (1<<1) | (3<<2) | (1<<4) = 0x1F
-        assert_eq!(decoded.payload[0], 0x1F);
-        // p[1] TX = (1<<4) | (1<<5) = 0x30
-        assert_eq!(decoded.payload[1], 0x30);
+        assert_eq!(decoded.payload.len(), 8);
+        // p[0] = 1 | (1<<1) | (3<<2) | (1<<4) | (1<<7) = 0x9F
+        assert_eq!(decoded.payload[0], 0x9F);
+        // p[1] TX = (1<<2) | (1<<3) | (1<<4) | (1<<5) = 0x3C (bits 0..1 always 0)
+        assert_eq!(decoded.payload[1], 0x3C);
         assert_eq!(decoded.payload[2], 4);
         assert_eq!(decoded.payload[3], 3);
-        assert_eq!(&decoded.payload[4..], &[0u8; 6]);
+        assert_eq!(&decoded.payload[4..], &[0u8; 4]);
     }
 
     #[test]
@@ -613,6 +654,9 @@ mod tests {
             power: true,
             light_and_sound: LightAndSoundMode::Night,
             locked: false,
+            raw_b0_bit7: true,
+            filter_reset: false,
+            ma_connected: false,
             auto_mode: false,
             set_timer: false,
             fan_speed: 1,
@@ -668,6 +712,9 @@ mod tests {
             power: true,
             light_and_sound: LightAndSoundMode::Day,
             locked: false,
+            raw_b0_bit7: false,
+            filter_reset: false,
+            ma_connected: false,
             auto_mode: false,
             set_timer: false,
             fan_speed: 7,
@@ -688,13 +735,51 @@ mod tests {
             power: true,
             light_and_sound: LightAndSoundMode::Day,
             locked: false,
+            raw_b0_bit7: true,
+            filter_reset: false,
+            ma_connected: true,
             auto_mode: false,
             set_timer: true,
             fan_speed: 2,
             timer_hours: 0,
         };
         let p = ctrl.encode_payload().unwrap();
-        assert_eq!(p[1], 0x20);
+        assert_eq!(p[0], 0x8F);
+        assert_eq!(p[1], 0x28); // set_timer (bit 5) | ma_connected (bit 3)
         assert_eq!(p[3], 0x00);
+    }
+
+    #[test]
+    fn parse_live_31b_post_reset_state_and_from_state_preserves_bits() {
+        let payload: [u8; 31] = [
+            0x8f, 0x14, 0x06, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0xe4, 0x94, 0x08, 0x04, 0xa9,
+            0x1d, 0x43, 0x03, 0xff, 0x4d, 0xed, 0x00, 0xff, 0x4d, 0xed, 0x00, 0x50, 0x1e, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        let inner = encode_inner_frame(CMD_STATE_RSP, 1, Some(75), &payload, 0xAD);
+        let st = parse_state_response(&decode_ble_frame(&inner).unwrap()).unwrap();
+        assert!(st.power);
+        assert!(st.raw_b0_bit7);
+        assert!(!st.filter_worn_out);
+        assert!(!st.ma_connected);
+        assert!(st.auto_mode);
+        assert!(!st.timer_on);
+        assert!(st.biosafety);
+        assert_eq!(st.max_fan_speed, 6);
+        assert_eq!(st.fan_speed, 1);
+        assert_eq!(st.pm25, None);
+        assert_eq!(st.filter_time_secs, 15_551_999);
+        assert_eq!(st.filter_time_2_secs, Some(15_551_999));
+        assert_eq!(st.resource_counter_raw, Some(7760));
+        assert_eq!(st.errors, Some(0));
+
+        let mut st_ma = st.clone();
+        st_ma.ma_connected = true;
+        let ctrl = Iq200Control::from(&st_ma);
+        assert!(ctrl.raw_b0_bit7);
+        assert!(ctrl.ma_connected);
+        assert!(!ctrl.filter_reset);
+        let raw = ctrl.encode_payload().unwrap();
+        assert_eq!(raw, [0x8f, 0x18, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
     }
 }

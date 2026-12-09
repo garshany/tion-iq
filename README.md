@@ -63,6 +63,9 @@ tion-iq status --json
 tion-iq set --power true --mode manual --speed 3 --light-sound evening
 tion-iq set --mode night --lock true
 tion-iq set --timer 4   # 0 cancels the off-timer
+
+# Reset filter lifetime counter to 180 days over BLE
+tion-iq reset-filter
 ```
 
 If you have multiple purifiers, pass `--device <MAC-or-name-or-UUID>` or set `TION_DEVICE`.
@@ -85,12 +88,13 @@ TION_MQTT_PASS="your-mqtt-password" tion-iq serve \
 The purifier automatically appears in **Settings → Devices & Services → MQTT** with these entities:
 - **`fan`**: power (`ON`/`OFF`), speed `1..6`, presets `manual` / `auto` / `night`
 - **`sensor`**: `PM2.5` (`µg/m³`), `Air quality` (`initializing` / `good` / `medium` / `bad`), `Filter days left` (`d`), `Filter remaining` (`%`), `Operating time` (`h`), plus `VOC` (on IQ 400 only)
-- **`binary_sensor`**: `Filter replacement` (`problem`, turns `ON` when `filter_days_left <= 5`)
+- **`binary_sensor`**: `Filter replacement` (`problem`, hardware worn-out flag), `BioSafety` (hardware BioSafety indicator)
+- **`button`**: `Reset Filter` (resets the filter counter to 180 days over BLE)
 - **`switch`**: `Child lock`
 - **`select`**: `Light & sound` (`day`, `evening`, `night_light`, `night`)
 - **`number`**: `Off timer` (`0..24 h`)
 
-> **Filter reset note:** Tion IQ 200 / IQ 400 hardware does not expose a BLE command to reset the filter counter. After installing a new filter, hold the physical **Filter** button on the purifier for ~3 seconds until it beeps to reset the counter to 180 days.
+> **Filter reset note:** You can reset the filter counter to 180 days either over BLE (`tion-iq reset-filter`, MQTT/ESPHome `Reset Filter` button, or `POST /api/control {"reset_filter": true}`) or by holding the physical **Filter** button on the purifier for ~3 seconds until it beeps.
 
 Example Home Assistant automation for filter replacement notifications:
 
@@ -134,7 +138,8 @@ When running `tion-iq serve`, a local JSON API is also available:
     "fan_speed": 3,
     "light_and_sound": {"kind": "day"},
     "locked": false,
-    "timer_hours": 0
+    "timer_hours": 0,
+    "reset_filter": false
   }
   ```
 

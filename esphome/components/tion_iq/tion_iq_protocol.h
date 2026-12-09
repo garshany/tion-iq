@@ -348,9 +348,14 @@ struct IqState {
   uint8_t light{3};
   LightAndSoundMode light_and_sound{};
   bool locked{false};
+  bool raw_b0_bit7{false};
+  bool filter_worn_out{false};
+  bool ma_connected{false};
   bool auto_mode{false};
   bool timer_on{false};
+  bool biosafety{false};
   WorkMode work_mode{WorkMode::MANUAL};
+  uint8_t max_fan_speed{6};
   uint8_t fan_speed{1};
   uint8_t timer_hours{0};
   uint16_t pm25_raw{PM25_INITIALIZING_RAW};
@@ -362,6 +367,9 @@ struct IqState {
   uint32_t filter_time_secs{0};
   uint32_t filter_days_left{0};
   uint8_t filter_percent_left{0};
+  std::optional<uint32_t> filter_time_2_secs{};
+  std::optional<uint16_t> resource_counter_raw{};
+  std::optional<uint32_t> errors{};
   std::optional<uint32_t> cmd_id{};
 };
 
@@ -369,6 +377,9 @@ struct IqControl {
   bool power{false};
   LightAndSoundMode light_and_sound{};
   bool locked{false};
+  bool raw_b0_bit7{false};
+  bool filter_reset{false};
+  bool ma_connected{false};
   bool auto_mode{false};
   bool set_timer{false};
   uint8_t fan_speed{1};
@@ -379,6 +390,9 @@ struct IqControl {
     c.power = st.power;
     c.light_and_sound = st.light_and_sound;
     c.locked = st.locked;
+    c.raw_b0_bit7 = st.raw_b0_bit7;
+    c.filter_reset = false;
+    c.ma_connected = st.ma_connected;
     c.auto_mode = st.auto_mode;
     c.set_timer = false;
     c.fan_speed = static_cast<uint8_t>(std::clamp<int>(st.fan_speed, 1, 6));
@@ -407,18 +421,23 @@ struct IqControl {
     }
   }
 
-  std::optional<std::array<uint8_t, 10>> encode_payload() const {
+  std::optional<std::array<uint8_t, 8>> encode_payload() const {
     if (!this->validate())
       return std::nullopt;
     const uint8_t b0 = static_cast<uint8_t>(this->power ? 1 : 0) |
                        static_cast<uint8_t>((this->light_and_sound.sound ? 1 : 0) << 1) |
                        static_cast<uint8_t>((this->light_and_sound.light & 0x03) << 2) |
-                       static_cast<uint8_t>((this->locked ? 1 : 0) << 4);
-    // TX bit offsets differ from RX: auto_mode is bit 4 (0x10), set_timer is bit 5 (0x20).
-    const uint8_t b1 = static_cast<uint8_t>((this->auto_mode ? 1 : 0) << 4) |
+                       static_cast<uint8_t>((this->locked ? 1 : 0) << 4) |
+                       static_cast<uint8_t>((this->raw_b0_bit7 ? 1 : 0) << 7);
+    // TX p[1]: bits 0..1 (factory_reset, error_reset) are always 0;
+    // bit 2 = filter_reset (0x04), bit 3 = ma_connected (0x08),
+    // bit 4 = auto_mode (0x10), bit 5 = set_timer (0x20).
+    const uint8_t b1 = static_cast<uint8_t>((this->filter_reset ? 1 : 0) << 2) |
+                       static_cast<uint8_t>((this->ma_connected ? 1 : 0) << 3) |
+                       static_cast<uint8_t>((this->auto_mode ? 1 : 0) << 4) |
                        static_cast<uint8_t>((this->set_timer ? 1 : 0) << 5);
     const uint8_t timer = this->set_timer ? this->timer_hours : 0;
-    return std::array<uint8_t, 10>{b0, b1, this->fan_speed, timer, 0, 0, 0, 0, 0, 0};
+    return std::array<uint8_t, 8>{b0, b1, this->fan_speed, timer, 0, 0, 0, 0};
   }
 };
 
@@ -429,17 +448,20 @@ struct ControlPatch {
   std::optional<LightAndSoundMode> light_and_sound{};
   std::optional<bool> locked{};
   std::optional<uint8_t> timer_hours{};
+  std::optional<bool> reset_filter{};
 
   void clear() { *this = ControlPatch{}; }
 
   bool is_empty() const {
     return !power.has_value() && !fan_speed.has_value() && !mode.has_value() && !light_and_sound.has_value() &&
-           !locked.has_value() && !timer_hours.has_value();
+           !locked.has_value() && !timer_hours.has_value() && !reset_filter.has_value();
   }
+
+  bool empty() const { return this->is_empty(); }
 
   bool has_non_power_changes() const {
     return fan_speed.has_value() || mode.has_value() || light_and_sound.has_value() || locked.has_value() ||
-           timer_hours.has_value();
+           timer_hours.has_value() || reset_filter == true;
   }
 
   void merge(const ControlPatch &other) {
@@ -455,6 +477,8 @@ struct ControlPatch {
       this->locked = other.locked;
     if (other.timer_hours.has_value())
       this->timer_hours = other.timer_hours;
+    if (other.reset_filter.has_value())
+      this->reset_filter = other.reset_filter;
   }
 
   bool apply_to(IqControl &ctrl) const {
@@ -480,6 +504,8 @@ struct ControlPatch {
       ctrl.set_timer = true;
       ctrl.timer_hours = *this->timer_hours;
     }
+    if (this->reset_filter.has_value())
+      ctrl.filter_reset = *this->reset_filter;
     return ctrl.validate();
   }
 };
@@ -514,11 +540,17 @@ inline std::optional<IqState> parse_state_response(const DecodedFrame &frame) {
   st.light = static_cast<uint8_t>((p[0] >> 2) & 0x03);
   st.light_and_sound = LightAndSoundMode::from_bits(st.sound, st.light);
   st.locked = ((p[0] >> 4) & 0x01) == 1;
+  st.raw_b0_bit7 = (p[0] & 0x80) != 0;
 
-  // RX bit offsets: auto_mode is bit 2 (0x04), timer_on is bit 3 (0x08).
+  // RX p[1]: bit 0 = filter_worn_out, bit 1 = ma_connected, bit 2 = auto_mode,
+  // bit 3 = timer_on, bit 4 = biosafety.
+  st.filter_worn_out = (p[1] & 0x01) != 0;
+  st.ma_connected = (p[1] & 0x02) != 0;
   st.auto_mode = ((p[1] >> 2) & 0x01) == 1;
   st.timer_on = ((p[1] >> 3) & 0x01) == 1;
+  st.biosafety = (p[1] & 0x10) != 0;
 
+  st.max_fan_speed = p[2] != 0 ? p[2] : 6;
   st.fan_speed = p[3];
   st.timer_hours = p[4];
   st.pm25_raw = read_u16le(p + 5);
@@ -533,6 +565,15 @@ inline std::optional<IqState> parse_state_response(const DecodedFrame &frame) {
   st.filter_days_left = st.filter_time_secs / 86400U;
   const float pct = (static_cast<float>(st.filter_days_left) / FILTER_LIFETIME_DAYS) * 100.0f;
   st.filter_percent_left = static_cast<uint8_t>(std::clamp(pct, 0.0f, 100.0f));
+  if (frame.payload.size() >= 25) {
+    st.filter_time_2_secs = read_u32le(p + 21);
+  }
+  if (frame.payload.size() >= 27) {
+    st.resource_counter_raw = read_u16le(p + 25);
+  }
+  if (frame.payload.size() >= 31) {
+    st.errors = read_u32le(p + 27);
+  }
 
   if (!st.auto_mode && st.fan_speed == 1 && st.light_and_sound == LightAndSoundMode::night()) {
     st.work_mode = WorkMode::NIGHT;

@@ -81,6 +81,14 @@ binary_sensor:
     tion_iq_id: tion_iq_hub
     filter_replacement:
       name: Filter replacement
+    biosafety:
+      name: BioSafety
+
+button:
+  - platform: tion_iq
+    tion_iq_id: tion_iq_hub
+    reset_filter:
+      name: Reset filter
 
 text_sensor:
   - platform: tion_iq

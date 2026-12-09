@@ -470,7 +470,10 @@ void TionIqComponent::publish_entities_(const proto::IqState &st) {
 #endif
 #ifdef USE_BINARY_SENSOR
   if (this->filter_replacement_binary_sensor_ != nullptr) {
-    this->filter_replacement_binary_sensor_->publish_state(st.filter_days_left <= this->filter_remind_days_);
+    this->filter_replacement_binary_sensor_->publish_state(st.filter_worn_out);
+  }
+  if (this->biosafety_binary_sensor_ != nullptr) {
+    this->biosafety_binary_sensor_->publish_state(st.biosafety);
   }
 #endif
 #ifdef USE_TEXT_SENSOR

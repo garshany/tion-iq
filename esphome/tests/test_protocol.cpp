@@ -37,6 +37,9 @@ static void test_set_params_chunks_and_tx_bits() {
   ctrl.power = true;
   ctrl.light_and_sound = LightAndSoundMode::day();
   ctrl.locked = true;
+  ctrl.raw_b0_bit7 = true;
+  ctrl.filter_reset = true;
+  ctrl.ma_connected = true;
   ctrl.auto_mode = true;
   ctrl.set_timer = true;
   ctrl.fan_speed = 4;
@@ -49,7 +52,7 @@ static void test_set_params_chunks_and_tx_bits() {
   assert((*pkts)[0].bytes.size() == 20);
   assert(!(*pkts)[0].with_response);
   assert((*pkts)[1].bytes[0] == PKT_LAST);
-  assert((*pkts)[1].bytes.size() == 8);
+  assert((*pkts)[1].bytes.size() == 6);
   assert(!(*pkts)[1].with_response);
 
   BlePacketAssembler asm_rx;
@@ -63,11 +66,12 @@ static void test_set_params_chunks_and_tx_bits() {
   assert(dec.has_value());
   assert(dec->cmd_type == CMD_SET_PARAMS);
   assert(dec->cmd_id == 9);
-  assert(dec->payload.size() == 10);
-  assert(dec->payload[0] == 0x1F);
-  assert(dec->payload[1] == 0x30);  // auto=bit4, set_timer=bit5
+  assert(dec->payload.size() == 8);
+  assert(dec->payload[0] == 0x9F);  // power, sound, light=3, lock, raw_b0_bit7
+  assert(dec->payload[1] == 0x3C);  // filter_reset=bit2, ma_connected=bit3, auto=bit4, set_timer=bit5
   assert(dec->payload[2] == 4);
   assert(dec->payload[3] == 3);
+  assert(dec->payload[4] == 0 && dec->payload[5] == 0 && dec->payload[6] == 0 && dec->payload[7] == 0);
 }
 
 static void test_state_parsing_and_timers_and_modes() {
@@ -140,6 +144,34 @@ static void test_state_parsing_and_timers_and_modes() {
   assert(raw.has_value());
   assert((*raw)[1] == 0x20);
   assert((*raw)[3] == 0x00);
+
+  // Live 31-byte post-reset payload: b0.7=1, filter_worn_out=0, biosafety=1, max_fan_speed=6
+  const std::vector<uint8_t> live = {
+      0x8f, 0x14, 0x06, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0xe4, 0x94, 0x08, 0x04, 0xa9, 0x1d, 0x43,
+      0x03, 0xff, 0x4d, 0xed, 0x00, 0xff, 0x4d, 0xed, 0x00, 0x50, 0x1e, 0x00, 0x00, 0x00, 0x00,
+  };
+  auto live_inner = encode_inner_frame(CMD_STATE_RSP, 3, 75, live.data(), live.size(), 0xAD);
+  auto live_st = parse_state_response(*decode_inner_frame(live_inner.data(), live_inner.size()));
+  assert(live_st.has_value());
+  assert(live_st->raw_b0_bit7);
+  assert(!live_st->filter_worn_out);
+  assert(!live_st->ma_connected);
+  assert(live_st->auto_mode);
+  assert(live_st->biosafety);
+  assert(live_st->max_fan_speed == 6);
+  assert(live_st->filter_time_secs == 15551999);
+  assert(live_st->filter_time_2_secs == 15551999);
+  assert(live_st->resource_counter_raw == 7760);
+  assert(live_st->errors == 0);
+
+  ControlPatch reset_patch;
+  reset_patch.reset_filter = true;
+  IqControl reset_ctrl = IqControl::from_state(*live_st);
+  assert(reset_patch.apply_to(reset_ctrl));
+  auto reset_raw = reset_ctrl.encode_payload();
+  assert(reset_raw.has_value());
+  assert((*reset_raw)[0] == 0x8F);
+  assert((*reset_raw)[1] == 0x14);  // filter_reset (bit2) | auto_mode (bit4)
 }
 
 static void test_assembler_edge_cases() {

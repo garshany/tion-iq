@@ -13,7 +13,6 @@ use crate::ble::ControlPatch;
 use crate::http::AppState;
 
 const COMMAND_COALESCE_WINDOW: Duration = Duration::from_millis(150);
-const FILTER_REPLACE_REMIND_DAYS: u32 = 5;
 
 #[derive(Clone)]
 pub struct MqttConfig {
@@ -44,6 +43,7 @@ struct MqttStatePayload<'a> {
     filter_days_left: u32,
     filter_percent_left: u8,
     filter_replace_needed: &'static str,
+    biosafety: &'static str,
     voc_raw: u16,
     work_time_hours: f64,
     child_lock: &'static str,
@@ -76,11 +76,8 @@ fn state_to_json(st: &Iq200State) -> String {
         air_quality: aq,
         filter_days_left: st.filter_days_left,
         filter_percent_left: st.filter_percent_left,
-        filter_replace_needed: if st.filter_days_left <= FILTER_REPLACE_REMIND_DAYS {
-            "ON"
-        } else {
-            "OFF"
-        },
+        filter_replace_needed: if st.filter_worn_out { "ON" } else { "OFF" },
+        biosafety: if st.biosafety { "ON" } else { "OFF" },
         voc_raw: st.voc_raw,
         work_time_hours,
         child_lock: if st.locked { "ON" } else { "OFF" },
@@ -411,6 +408,18 @@ fn parse_mqtt_command(base: &str, topic: &str, payload: &str) -> Option<ControlP
             patch.timer_hours = Some(n as u8);
             Some(patch)
         }
+        "/cmd/reset_filter" => {
+            if payload.eq_ignore_ascii_case("PRESS")
+                || payload == "1"
+                || payload.eq_ignore_ascii_case("true")
+                || payload.eq_ignore_ascii_case("ON")
+            {
+                patch.reset_filter = Some(true);
+                Some(patch)
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -524,6 +533,34 @@ fn build_discovery_entries(
             }),
         ),
         (
+            format!("{prefix}/binary_sensor/{dev_id}/biosafety/config"),
+            json!({
+                "name": "BioSafety",
+                "unique_id": format!("{dev_id}_biosafety"),
+                "device": device,
+                "availability_topic": avail_topic,
+                "state_topic": state_topic,
+                "value_template": "{{ value_json.biosafety }}",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "icon": "mdi:shield-check",
+                "entity_category": "diagnostic"
+            }),
+        ),
+        (
+            format!("{prefix}/button/{dev_id}/reset_filter/config"),
+            json!({
+                "name": "Reset Filter",
+                "unique_id": format!("{dev_id}_reset_filter"),
+                "device": device,
+                "availability_topic": avail_topic,
+                "command_topic": format!("{base}/cmd/reset_filter"),
+                "payload_press": "PRESS",
+                "icon": "mdi:air-filter",
+                "entity_category": "config"
+            }),
+        ),
+        (
             format!("{prefix}/sensor/{dev_id}/work_time_hours/config"),
             json!({
                 "name": "Operating time",
@@ -634,9 +671,14 @@ mod tests {
             light: 3,
             light_and_sound: LightAndSoundMode::Day,
             locked: false,
+            raw_b0_bit7: true,
+            filter_worn_out: false,
+            ma_connected: false,
             auto_mode: false,
             timer_on: true,
+            biosafety: true,
             work_mode: WorkMode::Manual,
+            max_fan_speed: 6,
             fan_speed: 3,
             timer_hours: 2,
             pm25_raw: pm25.unwrap_or(0x8000),
@@ -652,7 +694,9 @@ mod tests {
             filter_percent_left: 55,
             work_time_secs: 36_360,
             fan_time_secs: 18_000,
-            unknown_b2: 6,
+            filter_time_2_secs: Some(86400 * 100),
+            resource_counter_raw: Some(7760),
+            errors: Some(0),
             raw_payload_hex: String::new(),
         }
     }
@@ -687,6 +731,10 @@ mod tests {
         assert_eq!(float_timer.timer_hours, Some(2));
         assert!(parse_mqtt_command(base, &format!("{base}/cmd/timer"), "25.0").is_none());
         assert!(parse_mqtt_command(base, &format!("{base}/cmd/timer"), "NaN").is_none());
+
+        let reset = parse_mqtt_command(base, &format!("{base}/cmd/reset_filter"), "PRESS").unwrap();
+        assert_eq!(reset.reset_filter, Some(true));
+        assert!(parse_mqtt_command(base, &format!("{base}/cmd/reset_filter"), "NOPE").is_none());
     }
 
     #[test]
@@ -729,12 +777,15 @@ mod tests {
         assert!(off["pm25"].is_null());
         assert_eq!(off["work_time_hours"], 10.1);
         assert_eq!(off["filter_replace_needed"], "OFF");
+        assert_eq!(off["biosafety"], "ON");
 
         let mut expired = sample_state(true, Some(10));
-        expired.filter_days_left = 5;
+        expired.filter_worn_out = true;
+        expired.biosafety = false;
         let expired_json =
             serde_json::from_str::<serde_json::Value>(&state_to_json(&expired)).unwrap();
         assert_eq!(expired_json["filter_replace_needed"], "ON");
+        assert_eq!(expired_json["biosafety"], "OFF");
 
         let mut cfg = MqttConfig {
             host: "127.0.0.1".into(),
@@ -753,7 +804,7 @@ mod tests {
             "tion_iq200/112233445566/availability",
             "tion_iq200/112233445566/state",
         );
-        assert_eq!(entries_200.len(), 10);
+        assert_eq!(entries_200.len(), 12);
         assert_eq!(
             entries_200[0].0,
             "homeassistant/fan/tion_iq200_112233445566/purifier/config"
@@ -761,6 +812,13 @@ mod tests {
         assert_eq!(entries_200[0].1["device"]["model"], "IQ 200");
         assert!(entries_200.iter().any(|(t, _)| t
             == "homeassistant/binary_sensor/tion_iq200_112233445566/filter_replace/config"));
+        assert!(entries_200
+            .iter()
+            .any(|(t, _)| t
+                == "homeassistant/binary_sensor/tion_iq200_112233445566/biosafety/config"));
+        assert!(entries_200
+            .iter()
+            .any(|(t, _)| t == "homeassistant/button/tion_iq200_112233445566/reset_filter/config"));
 
         cfg.model = IqModel::Iq400;
         let entries_400 = build_discovery_entries(
@@ -769,7 +827,7 @@ mod tests {
             "tion_iq200/112233445566/availability",
             "tion_iq200/112233445566/state",
         );
-        assert_eq!(entries_400.len(), 11);
+        assert_eq!(entries_400.len(), 13);
         assert!(entries_400
             .iter()
             .any(|(t, _)| t == "homeassistant/sensor/tion_iq200_112233445566/voc/config"));

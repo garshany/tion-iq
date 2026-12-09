@@ -61,6 +61,9 @@ tion-iq status --json
 tion-iq set --power true --mode manual --speed 3 --light-sound evening
 tion-iq set --mode night --lock true
 tion-iq set --timer 4   # 0 отключает таймер
+
+# Сбросить счётчик ресурса фильтра на 180 дней по BLE
+tion-iq reset-filter
 ```
 
 Если очистителей несколько, укажите фильтр по имени, MAC или UUID: `--device "Tion IQ200"` или переменную `TION_DEVICE`.
@@ -83,12 +86,13 @@ TION_MQTT_PASS="ваш-пароль-mqtt" tion-iq serve \
 Устройство появится в **Настройки → Устройства и службы → MQTT** автоматически со всеми сущностями:
 - **`fan`**: питание (`ON`/`OFF`), скорость `1..6`, пресеты `manual` / `auto` / `night`
 - **`sensor`**: `PM2.5` (`µg/m³`), `Air quality` (`initializing` / `good` / `medium` / `bad`), остаток фильтра (дни и `%`), время наработки (`h`), плюс `VOC` (только для IQ 400)
-- **`binary_sensor`**: `Filter replacement` (`problem`, включается при `filter_days_left <= 5`)
+- **`binary_sensor`**: `Filter replacement` (`problem`, аппаратный флаг замены фильтра), `BioSafety` (аппаратный индикатор BioSafety)
+- **`button`**: `Reset Filter` (сброс счётчика ресурса фильтра на 180 дней по BLE)
 - **`switch`**: блокировка от детей (`Child lock`)
 - **`select`**: индикация и звук (`day`, `evening`, `night_light`, `night`)
 - **`number`**: таймер отключения (`0..24 h`)
 
-> **Сброс счётчика фильтра:** аппаратный BLE-интерфейс Tion IQ 200 / IQ 400 не содержит команды сброса счётчика фильтра. После замены фильтра зажмите физическую кнопку **Filter** на корпусе очистителя на ~3 секунды до звукового сигнала — счётчик сбросится на 180 дней.
+> **Сброс счётчика фильтра:** сбросить ресурс фильтра на 180 дней можно по BLE (`tion-iq reset-filter`, кнопка `Reset Filter` в MQTT/ESPHome или `POST /api/control {"reset_filter": true}`) либо удержанием физической кнопки **Filter** на корпусе очистителя ~3 секунды до звукового сигнала.
 
 Пример автоматизации Home Assistant для уведомления о замене фильтра:
 
@@ -132,7 +136,8 @@ automation:
     "fan_speed": 3,
     "light_and_sound": {"kind": "day"},
     "locked": false,
-    "timer_hours": 0
+    "timer_hours": 0,
+    "reset_filter": false
   }
   ```
 

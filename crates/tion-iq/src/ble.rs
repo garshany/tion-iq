@@ -63,6 +63,8 @@ pub struct ControlPatch {
     pub light_and_sound: Option<LightAndSoundMode>,
     pub locked: Option<bool>,
     pub timer_hours: Option<u8>,
+    #[serde(default)]
+    pub reset_filter: Option<bool>,
 }
 
 impl ControlPatch {
@@ -99,6 +101,9 @@ impl ControlPatch {
         if let Some(v) = other.timer_hours {
             self.timer_hours = Some(v);
         }
+        if let Some(v) = other.reset_filter {
+            self.reset_filter = Some(v);
+        }
     }
 
     pub fn has_non_power_changes(&self) -> bool {
@@ -107,6 +112,7 @@ impl ControlPatch {
             || self.light_and_sound.is_some()
             || self.locked.is_some()
             || self.timer_hours.is_some()
+            || self.reset_filter == Some(true)
     }
 
     pub fn apply_to(&self, ctrl: &mut Iq200Control) -> Result<()> {
@@ -133,6 +139,9 @@ impl ControlPatch {
             ctrl.set_timer = true;
             ctrl.timer_hours = hours;
         }
+        if let Some(rf) = self.reset_filter {
+            ctrl.filter_reset = rf;
+        }
         ctrl.validate().map_err(|e| anyhow!(e))
     }
 }
@@ -146,13 +155,19 @@ fn classify_peripheral(
         .manufacturer_data
         .get(&0xFFFF)
         .and_then(|bytes| parse_manufacturer_data(bytes));
-    let model = IqModel::detect(
-        pr.local_name.as_deref(),
-        tion_adv.as_ref().map(|a| a.subtype_code),
-        None,
-    );
+    let is_breezer = tion_adv.as_ref().is_some_and(|a| a.family_code == 32771);
+    let iq_subtype = tion_adv
+        .as_ref()
+        .filter(|a| a.family_code == 32772)
+        .map(|a| a.subtype_code);
+    let model = if is_breezer {
+        IqModel::Unknown
+    } else {
+        IqModel::detect(pr.local_name.as_deref(), iq_subtype, None)
+    };
     let svc_hit = pr.services.contains(&svc_uuid);
-    let is_tion_iq = matches!(model, IqModel::Iq200 | IqModel::Iq400)
+    let is_tion_iq = !is_breezer
+        && matches!(model, IqModel::Iq200 | IqModel::Iq400)
         && (svc_hit || tion_adv.is_some() || pr.local_name.is_some());
     DiscoveredDevice {
         id,

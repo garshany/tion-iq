@@ -63,6 +63,8 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=24))]
         timer: Option<u8>,
     },
+    /// Reset filter lifetime counter to 180 days over BLE (sets TX byte 1 bit 2)
+    ResetFilter,
     /// Run local HTTP REST API + optional Home Assistant MQTT Auto-Discovery bridge
     Serve {
         #[arg(long, default_value = "127.0.0.1:8088", env = "TION_HTTP_BIND")]
@@ -304,19 +306,23 @@ async fn main() -> Result<()> {
                 );
             } else {
                 println!(
-                    "Power: {} | Mode: {:?} | Speed: {}/6 | PM2.5: {:?} ({:?})\nLight/Sound: {:?} | Lock: {} | Timer: {}h (on={})\nFilter: {} days ({}% / {}s) | WorkTime: {:.1}h ({}s) | FanTime: {:.1}h ({}s)\nRaw: {}",
+                    "Power: {} | Mode: {:?} | Speed: {}/{} | PM2.5: {:?} ({:?})\nLight/Sound: {:?} | Lock: {} | BioSafety: {} | Timer: {}h (on={})\nFilter: {} days ({}% / {}s, worn_out={}) | Errors: {:?} | WorkTime: {:.1}h ({}s) | FanTime: {:.1}h ({}s)\nRaw: {}",
                     st.power,
                     st.work_mode,
                     st.fan_speed,
+                    st.max_fan_speed,
                     st.pm25,
                     st.air_quality,
                     st.light_and_sound,
                     st.locked,
+                    st.biosafety,
                     st.timer_hours,
                     st.timer_on,
                     st.filter_days_left,
                     st.filter_percent_left,
                     st.filter_time_secs,
+                    st.filter_worn_out,
+                    st.errors,
                     (st.work_time_secs as f64) / 3600.0,
                     st.work_time_secs,
                     (st.fan_time_secs as f64) / 3600.0,
@@ -340,6 +346,7 @@ async fn main() -> Result<()> {
                 light_and_sound: light_sound.map(Into::into),
                 locked: lock,
                 timer_hours: timer,
+                reset_filter: None,
             };
             let (dev, st) = client.apply_control(patch).await?;
             if cli.json {
@@ -351,8 +358,32 @@ async fn main() -> Result<()> {
                 );
             } else {
                 println!(
-                    "Updated -> Power: {} | Mode: {:?} | Speed: {}/6 | Light/Sound: {:?} | Lock: {} | Timer: {}h",
-                    st.power, st.work_mode, st.fan_speed, st.light_and_sound, st.locked, st.timer_hours
+                    "Updated -> Power: {} | Mode: {:?} | Speed: {}/{} | Light/Sound: {:?} | Lock: {} | Timer: {}h",
+                    st.power, st.work_mode, st.fan_speed, st.max_fan_speed, st.light_and_sound, st.locked, st.timer_hours
+                );
+            }
+        }
+        Command::ResetFilter => {
+            let patch = ControlPatch {
+                reset_filter: Some(true),
+                ..Default::default()
+            };
+            let (dev, st) = client.apply_control(patch).await?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "device": dev, "state": st })
+                    )?
+                );
+            } else {
+                println!(
+                    "Filter reset -> {} days ({}% / {}s) | worn_out={} | BioSafety: {}",
+                    st.filter_days_left,
+                    st.filter_percent_left,
+                    st.filter_time_secs,
+                    st.filter_worn_out,
+                    st.biosafety
                 );
             }
         }
