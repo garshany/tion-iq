@@ -135,6 +135,7 @@ class TionIqComponent : public PollingComponent, public ble_client::BLEClientNod
 
   bool has_state_{false};
   proto::IqState last_state_{};
+  std::optional<uint16_t> held_pm25_{};
   CallbackManager<void(const proto::IqState &)> state_callbacks_{};
 
 #ifdef USE_FAN

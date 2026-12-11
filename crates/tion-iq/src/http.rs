@@ -19,9 +19,22 @@ pub struct AppState {
     pub ble: Arc<TionBleClient>,
     pub ble_lock: Arc<Mutex<()>>,
     pub last_state: Mutex<Option<Iq200State>>,
+    pub held_pm25: Mutex<Option<u16>>,
     pub last_device: Mutex<Option<DiscoveredDevice>>,
     pub last_info: Mutex<Option<DeviceInfo>>,
     pub mqtt_pub: Option<tokio::sync::mpsc::Sender<MqttOutbound>>,
+}
+
+impl AppState {
+    pub async fn record_state(&self, dev: DiscoveredDevice, mut state: Iq200State) -> Iq200State {
+        {
+            let mut held = self.held_pm25.lock().await;
+            state.apply_pm25_hold(&mut held);
+        }
+        *self.last_device.lock().await = Some(dev);
+        *self.last_state.lock().await = Some(state.clone());
+        state
+    }
 }
 
 #[derive(Deserialize)]
@@ -75,8 +88,7 @@ async fn get_state(
     let _guard = st.ble_lock.lock().await;
     match st.ble.get_state().await {
         Ok((dev, state)) => {
-            *st.last_device.lock().await = Some(dev);
-            *st.last_state.lock().await = Some(state.clone());
+            let state = st.record_state(dev, state).await;
             if let Some(tx) = &st.mqtt_pub {
                 let _ = tx.try_send(MqttOutbound::Availability("online"));
                 let _ = tx.try_send(MqttOutbound::State(state.clone()));
@@ -116,8 +128,7 @@ async fn post_control(
     let _guard = st.ble_lock.lock().await;
     match st.ble.apply_control(patch).await {
         Ok((dev, state)) => {
-            *st.last_device.lock().await = Some(dev);
-            *st.last_state.lock().await = Some(state.clone());
+            let state = st.record_state(dev, state).await;
             if let Some(tx) = &st.mqtt_pub {
                 let _ = tx.try_send(MqttOutbound::Availability("online"));
                 let _ = tx.try_send(MqttOutbound::State(state.clone()));

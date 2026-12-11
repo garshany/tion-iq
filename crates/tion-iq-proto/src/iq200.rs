@@ -220,6 +220,27 @@ pub struct Iq200State {
     pub raw_payload_hex: String,
 }
 
+impl Iq200State {
+    /// Holds the last valid PM2.5 reading across periodic `0x8000` sensor sleep windows
+    /// while `power == true`; resets `pm25` to `None` (`AirQuality::Initializing`) in standby
+    /// (`power == false`) and before the first valid measurement.
+    /// Leaves `pm25_raw` untouched so raw wire telemetry remains visible.
+    pub fn apply_pm25_hold(&mut self, held_pm25: &mut Option<u16>) {
+        if !self.power {
+            *held_pm25 = None;
+            self.pm25 = None;
+            self.air_quality = AirQuality::Initializing;
+            return;
+        }
+        if let Some(val) = self.pm25 {
+            *held_pm25 = Some(val);
+        } else if let Some(prev) = *held_pm25 {
+            self.pm25 = Some(prev);
+            self.air_quality = AirQuality::from_pm25_raw(prev);
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Iq200Control {
     pub power: bool,
@@ -781,5 +802,67 @@ mod tests {
         assert!(!ctrl.filter_reset);
         let raw = ctrl.encode_payload().unwrap();
         assert_eq!(raw, [0x8f, 0x18, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn pm25_hold_across_periodic_0x8000_and_standby_reset() {
+        let mut p = [0u8; 21];
+        p[0] = 0b0000_1111; // power=1, day
+        p[3] = 1;
+        p[5..7].copy_from_slice(&PM25_INITIALIZING_RAW.to_le_bytes());
+
+        let parse = |payload: &[u8; 21]| {
+            let inner = encode_inner_frame(CMD_STATE_RSP, 1, Some(1), payload, 0xAD);
+            parse_state_response(&decode_ble_frame(&inner).unwrap()).unwrap()
+        };
+
+        let mut held = None;
+
+        // 1. Initial warm-up: stays None / Initializing
+        let mut s1 = parse(&p);
+        s1.apply_pm25_hold(&mut held);
+        assert_eq!(s1.pm25, None);
+        assert_eq!(s1.air_quality, AirQuality::Initializing);
+        assert_eq!(held, None);
+
+        // 2. Valid reading while powered on
+        p[5..7].copy_from_slice(&14u16.to_le_bytes());
+        let mut s2 = parse(&p);
+        s2.apply_pm25_hold(&mut held);
+        assert_eq!(s2.pm25, Some(14));
+        assert_eq!(s2.air_quality, AirQuality::Good);
+        assert_eq!(held, Some(14));
+
+        // 3. Periodic 0x8000 while powered on: holds 14, keeps pm25_raw = 0x8000
+        p[5..7].copy_from_slice(&PM25_INITIALIZING_RAW.to_le_bytes());
+        let mut s3 = parse(&p);
+        s3.apply_pm25_hold(&mut held);
+        assert_eq!(s3.pm25_raw, PM25_INITIALIZING_RAW);
+        assert_eq!(s3.pm25, Some(14));
+        assert_eq!(s3.air_quality, AirQuality::Good);
+
+        // 4. Standby resets held value and pm25
+        p[0] &= !0x01; // power=0
+        p[5..7].copy_from_slice(&14u16.to_le_bytes());
+        let mut s4 = parse(&p);
+        s4.apply_pm25_hold(&mut held);
+        assert_eq!(s4.pm25, None);
+        assert_eq!(s4.air_quality, AirQuality::Initializing);
+        assert_eq!(held, None);
+
+        // 5. Wake up with 0x8000: stays None until fresh reading
+        p[0] |= 0x01; // power=1
+        p[5..7].copy_from_slice(&PM25_INITIALIZING_RAW.to_le_bytes());
+        let mut s5 = parse(&p);
+        s5.apply_pm25_hold(&mut held);
+        assert_eq!(s5.pm25, None);
+        assert_eq!(s5.air_quality, AirQuality::Initializing);
+
+        // 6. Fresh reading after wake up
+        p[5..7].copy_from_slice(&40u16.to_le_bytes());
+        let mut s6 = parse(&p);
+        s6.apply_pm25_hold(&mut held);
+        assert_eq!(s6.pm25, Some(40));
+        assert_eq!(s6.air_quality, AirQuality::Medium);
     }
 }

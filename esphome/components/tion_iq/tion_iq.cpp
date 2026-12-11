@@ -390,6 +390,7 @@ void TionIqComponent::handle_frame_(const proto::DecodedFrame &frame) {
 
   switch (this->stage_) {
     case Stage::WAIT_POLL_BEFORE_SET: {
+      proto::apply_pm25_hold(*st, this->held_pm25_);
       this->last_state_ = *st;
       this->has_state_ = true;
       // IQ 200 FW 0001 restores saved ON settings when waking from standby (OFF -> ON),
@@ -411,6 +412,7 @@ void TionIqComponent::handle_frame_(const proto::DecodedFrame &frame) {
     }
 
     case Stage::POLL_AFTER_WAKE: {
+      proto::apply_pm25_hold(*st, this->held_pm25_);
       this->last_state_ = *st;
       this->has_state_ = true;
       this->apply_control_against_state_(*st, this->active_patch_, Stage::WAIT_SET_ACK);
@@ -425,6 +427,7 @@ void TionIqComponent::handle_frame_(const proto::DecodedFrame &frame) {
     }
 
     case Stage::WAIT_POLL: {
+      proto::apply_pm25_hold(*st, this->held_pm25_);
       this->last_state_ = *st;
       this->has_state_ = true;
       this->stage_ = Stage::IDLE;
@@ -434,6 +437,7 @@ void TionIqComponent::handle_frame_(const proto::DecodedFrame &frame) {
     }
 
     case Stage::WAIT_CONFIRM: {
+      proto::apply_pm25_hold(*st, this->held_pm25_);
       this->last_state_ = *st;
       this->has_state_ = true;
       this->active_patch_.clear();

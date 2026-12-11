@@ -585,6 +585,23 @@ inline std::optional<IqState> parse_state_response(const DecodedFrame &frame) {
   return st;
 }
 
+// Holds the last valid PM2.5 reading across periodic 0x8000 sensor sleep windows while power is ON;
+// resets pm25 to nullopt (INITIALIZING) in standby (power == false) and before the first valid reading.
+inline void apply_pm25_hold(IqState &st, std::optional<uint16_t> &held_pm25) {
+  if (!st.power) {
+    held_pm25.reset();
+    st.pm25.reset();
+    st.air_quality = AirQuality::INITIALIZING;
+    return;
+  }
+  if (st.pm25.has_value()) {
+    held_pm25 = st.pm25;
+  } else if (held_pm25.has_value()) {
+    st.pm25 = held_pm25;
+    st.air_quality = air_quality_from_pm25_raw(*held_pm25);
+  }
+}
+
 inline std::optional<IqDeviceInfo> parse_dev_info_response(const DecodedFrame &frame) {
   if (frame.cmd_type != CMD_DEV_INFO_RSP || frame.payload.size() < 7)
     return std::nullopt;

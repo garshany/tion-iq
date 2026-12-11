@@ -150,8 +150,7 @@ pub async fn run_mqtt_bridge(
                         updated.locked,
                         updated.timer_hours
                     );
-                    *cmd_app.last_device.lock().await = Some(dev);
-                    *cmd_app.last_state.lock().await = Some(updated.clone());
+                    let updated = cmd_app.record_state(dev, updated).await;
                     let body = state_to_json(&updated);
                     if let Err(e) = cmd_client
                         .publish(&cmd_avail_topic, QoS::AtLeastOnce, true, "online")

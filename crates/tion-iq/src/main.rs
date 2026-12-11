@@ -403,6 +403,7 @@ async fn main() -> Result<()> {
                 ble: client.clone(),
                 ble_lock: Arc::new(Mutex::new(())),
                 last_state: Mutex::new(None),
+                held_pm25: Mutex::new(None),
                 last_device: Mutex::new(None),
                 last_info: Mutex::new(None),
                 mqtt_pub: if mqtt_host.is_some() {
@@ -460,8 +461,7 @@ async fn main() -> Result<()> {
                             match poll_state.ble.get_state().await {
                                 Ok((dev, st)) => {
                                     consecutive_failures = 0;
-                                    *poll_state.last_device.lock().await = Some(dev);
-                                    *poll_state.last_state.lock().await = Some(st.clone());
+                                    let st = poll_state.record_state(dev, st).await;
                                     if let Some(tx) = &poll_state.mqtt_pub {
                                         let _ = tx.try_send(MqttOutbound::Availability("online"));
                                         let _ = tx.try_send(MqttOutbound::State(st));

@@ -203,6 +203,55 @@ static void test_requeue_patch_merge_precedence() {
   assert(merged.locked == true);
 }
 
+static void test_pm25_hold_behavior() {
+  std::optional<uint16_t> held{};
+
+  IqState s1{};
+  s1.power = true;
+  s1.pm25_raw = PM25_INITIALIZING_RAW;
+  s1.pm25 = std::nullopt;
+  s1.air_quality = AirQuality::INITIALIZING;
+  apply_pm25_hold(s1, held);
+  assert(!s1.pm25.has_value());
+  assert(s1.air_quality == AirQuality::INITIALIZING);
+  assert(!held.has_value());
+
+  IqState s2 = s1;
+  s2.pm25_raw = 14;
+  s2.pm25 = 14;
+  s2.air_quality = AirQuality::GOOD;
+  apply_pm25_hold(s2, held);
+  assert(s2.pm25 == 14);
+  assert(s2.air_quality == AirQuality::GOOD);
+  assert(held == 14);
+
+  IqState s3 = s1;
+  apply_pm25_hold(s3, held);
+  assert(s3.pm25_raw == PM25_INITIALIZING_RAW);
+  assert(s3.pm25 == 14);
+  assert(s3.air_quality == AirQuality::GOOD);
+
+  IqState s4 = s2;
+  s4.power = false;
+  apply_pm25_hold(s4, held);
+  assert(!s4.pm25.has_value());
+  assert(s4.air_quality == AirQuality::INITIALIZING);
+  assert(!held.has_value());
+
+  IqState s5 = s1;
+  apply_pm25_hold(s5, held);
+  assert(!s5.pm25.has_value());
+  assert(s5.air_quality == AirQuality::INITIALIZING);
+
+  IqState s6 = s1;
+  s6.pm25_raw = 40;
+  s6.pm25 = 40;
+  s6.air_quality = AirQuality::MEDIUM;
+  apply_pm25_hold(s6, held);
+  assert(s6.pm25 == 40);
+  assert(s6.air_quality == AirQuality::MEDIUM);
+}
+
 int main() {
   test_crc_standard_and_residue();
   test_known_requests();
@@ -210,6 +259,7 @@ int main() {
   test_state_parsing_and_timers_and_modes();
   test_assembler_edge_cases();
   test_requeue_patch_merge_precedence();
+  test_pm25_hold_behavior();
   std::cout << "ALL_ESPHOME_PROTO_CPP_TESTS_PASSED\n";
   return 0;
 }
